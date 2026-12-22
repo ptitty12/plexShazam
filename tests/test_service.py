@@ -114,13 +114,16 @@ def test_index_follows_replaced_file(db_path, tmp_path):
 
 
 @pytest.fixture()
-def client(db_path, monkeypatch):
+def client(db_path, monkeypatch, tmp_path):
     """The service with transcription replaced by a canned transcript (set client.heard)."""
     monkeypatch.setenv("SUBS_DB", db_path)
+    monkeypatch.setenv("HISTORY_DB", str(tmp_path / "history.db"))
+    monkeypatch.setenv("ADMIN_PASSWORD", "open-sesame")
     sys.modules.pop("server.app", None)
     from fastapi.testclient import TestClient
     import server.app as app_module
     from server.matcher import tokenize
+    monkeypatch.setattr(app_module.history, "PATH", str(tmp_path / "history.db"))
     c = TestClient(app_module.app)
     c.heard = ""
 
@@ -171,3 +174,29 @@ def test_typed_dialogue_is_not_accepted(client):
     assert client.post("/identify", data={"text": HARBOR[0]}).status_code == 400
     page = client.get("/").text
     assert "textarea" not in page and "token" not in page.lower()
+
+
+def test_admin_needs_the_password(client):
+    assert client.get("/admin").status_code == 401
+    assert "basic" in client.get("/admin").headers["www-authenticate"].lower()
+    assert client.get("/admin", auth=("me", "")).status_code == 401
+    assert client.get("/admin", auth=("me", "open-sesame")).status_code == 200
+
+
+def test_admin_shows_history_newest_first_and_escapes(client):
+    client.heard = " ".join(HARBOR[0:2])
+    client.post("/identify", content=b"AUDIO")
+    client.heard = "<script>alert(1)</script> nothing that is in any movie at all"
+    client.post("/identify", content=b"AUDIO")
+    page = client.get("/admin", auth=("any", "open-sesame")).text
+    assert "2 requests, 1 matched." in page
+    assert "Harbor Lights (2001)" in page and "lighthouse keeper" in page
+    assert "<script>alert(1)" not in page and "&lt;script&gt;alert(1)" in page
+    assert page.index("&lt;script&gt;") < page.index("Harbor Lights")
+
+
+def test_history_failure_does_not_break_identify(client, monkeypatch):
+    import server.history as h
+    monkeypatch.setattr(h, "PATH", "/nonexistent-dir/history.db")
+    client.heard = " ".join(HARBOR[0:2])
+    assert client.post("/identify", content=b"AUDIO").json()["matched"]

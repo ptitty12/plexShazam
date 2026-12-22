@@ -34,6 +34,7 @@ subtitle files + embedded tracks     subs.db (SQLite + FTS5)       Shortcut reco
 | Transcript → movie + timestamp matcher (`server/matcher.py`) | working |
 | Audio upload + transcription endpoint (`server/app.py`) | working, live at https://plazam.ptaylor.dev |
 | Browser test page (`/`) | working |
+| Request history (`/admin`) | working |
 | iPhone Shortcut | recipe in `docs/shortcut.md`; not yet tried on a phone |
 | Plex playback / resume-point actions | not started (the service returns Plex ids and links only) |
 
@@ -95,8 +96,11 @@ These are simulated transcripts, not recordings of a TV across a room. The one a
 | `POST /identify` | Audio in (multipart field `audio`, or the raw request body; anything ffmpeg can read, up to 60 s). Transcribes, matches, answers. |
 | `GET /health` | Index size and build time. |
 | `GET /` | Test page: record 10 seconds in the browser. |
+| `GET /admin` | History of past requests: time, result, timestamp, confidence, what was heard, caller address. Password protected. |
 
 There is no login or token: anyone who knows the address can send audio. Audio is the only input; typed dialogue is not accepted. Transcriptions run one at a time, so heavy use by someone else would slow answers down rather than overload the machine.
+
+`/admin` asks for a password (the browser's sign-in box; any user name). The password is the `ADMIN_PASSWORD` environment variable and is not stored in this repo; the page is unavailable if it is not set. Recordings themselves are not kept, only the transcript and the answer.
 
 From a phone or a terminal:
 
@@ -128,10 +132,10 @@ The answer:
 
 ```
 docker build -t plexshazam .
-docker run -p 8000:8000 -v /opt/subindex:/data:ro plexshazam
+docker run -p 8000:8000 -e ADMIN_PASSWORD=choose-one -v /opt/subindex:/data:ro -v plexshazam-state:/state plexshazam
 ```
 
-Mount the *folder* holding `subs.db`, not the file: the nightly sync replaces the file by rename, and the service notices and reopens it. Settings: `SUBS_DB` (default `/data/subs.db`), `WHISPER_MODEL` (build argument and default `base.en`), `MAX_AUDIO_MB` (default 15).
+Mount the *folder* holding `subs.db`, not the file: the nightly sync replaces the file by rename, and the service notices and reopens it. Settings: `ADMIN_PASSWORD` (for `/admin`), `HISTORY_DB` (default `/state/history.db`; keep `/state` on a volume), `SUBS_DB` (default `/data/subs.db`), `WHISPER_MODEL` (build argument and default `base.en`), `MAX_AUDIO_MB` (default 15).
 
 ### Tests
 
