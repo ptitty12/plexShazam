@@ -5,3 +5,6 @@
 *.log
 .deploy/
 __pycache__/
+sync/sync.env
+.snap.db
+.sync.lock

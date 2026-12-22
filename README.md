@@ -30,7 +30,7 @@ subtitle files + embedded tracks     subs.db (SQLite + FTS5)       Shortcut reco
 | Piece | State |
 |---|---|
 | Subtitle index builder (`indexer/build_index.py`) | working |
-| Index copied to the VPS | first snapshot copied, full sync pending |
+| Nightly refresh + push to the VPS (`sync/nightly_sync.sh`) | working |
 | Transcript → movie + timestamp matcher | not started |
 | Audio upload + transcription endpoint | not started |
 | iPhone Shortcut | not started |
@@ -60,6 +60,10 @@ python3 indexer/build_index.py --limit 5    # stop after 5 newly indexed movies
 ```
 
 The build is incremental: a movie is skipped when its subtitle source and modification time are unchanged. API keys are read from the applications' own config files at run time; none are stored here.
+
+## Keeping the VPS in sync
+
+`sync/nightly_sync.sh` runs nightly on the media server: it refreshes the index, takes a consistent snapshot, sanity-checks it, and rsyncs it to the VPS (rsync renames into place, so readers never see a partial file). It then compares the cue count on both sides. Copy `sync/sync.env.example` to `sync/sync.env` and set the destination. The VPS account it logs in as should be unprivileged and own only the index folder.
 
 Known gaps: picture-based subtitle tracks (PGS/VobSub) are skipped because they would need OCR, and movies with no English subtitles cannot be matched.
 
