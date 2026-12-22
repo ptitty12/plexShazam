@@ -31,10 +31,11 @@ subtitle files + embedded tracks     subs.db (SQLite + FTS5)       Shortcut reco
 |---|---|
 | Subtitle index builder (`indexer/build_index.py`) | working |
 | Nightly refresh + push to the VPS (`sync/nightly_sync.sh`) | working |
-| Transcript → movie + timestamp matcher | not started |
-| Audio upload + transcription endpoint | not started |
-| iPhone Shortcut | not started |
-| Plex playback / resume-point actions | not started |
+| Transcript → movie + timestamp matcher (`server/matcher.py`) | working |
+| Audio upload + transcription endpoint (`server/app.py`) | working, deployed on the VPS |
+| Browser test page (`/`) | working |
+| iPhone Shortcut | recipe in `docs/shortcut.md`; not yet tried on a phone |
+| Plex playback / resume-point actions | not started (the service returns Plex ids and links only) |
 
 ## The index
 
@@ -67,9 +68,76 @@ The build is incremental: a movie is skipped when its subtitle source and modifi
 
 Known gaps: picture-based subtitle tracks (PGS/VobSub) are skipped because they would need OCR, and movies with no English subtitles cannot be matched.
 
-## Planned matcher
+## The matcher
 
-Speech-to-text output never matches subtitles word for word, so matching is two-stage:
+Speech-to-text output never matches subtitles word for word, so matching is two-stage (`server/matcher.py`):
 
-1. For each transcribed segment, full-text search for its distinctive words to get candidate subtitle lines across all movies.
-2. Each candidate votes for a pair of (movie, subtitle time − clip time). True matches agree on one movie and one offset; false hits scatter.
+1. **Recall.** Two- and three-word runs from the transcript, plus any rare single words, are looked up in the full-text index. Runs found in more than a few hundred subtitle lines are ignored as too common. Hits are grouped by movie and by time: a real match puts several hits within seconds of each other in one movie, chance hits scatter.
+2. **Precision.** For the best few groups, the subtitle lines around that spot are aligned word by word with the transcript. The share of the transcript that aligns, weighted by how rare each word is, is the confidence. The alignment also gives the timestamp: with word timing from the transcriber it is the median of (subtitle time − time in clip); without, it is taken from the last aligned word.
+
+A result is reported as a match when at least 45% of the transcript aligns and the aligned words are distinctive enough; it is flagged `ambiguous` when a different movie scores almost as well (sequels and remakes share lines).
+
+`tools/eval_matcher.py` measures this on the real index by cutting random stretches of subtitles, corrupting a share of the words and asking where they came from. On the current index (1,586 movies with text, 2.2 M lines):
+
+| Simulated clip | Right movie within 10 s | Wrong answer | No answer | Median lookup |
+|---|---|---|---|---|
+| 12 s, a quarter of the words dropped or replaced | 97.0% | 0.5% | 2.5% | 170 ms |
+| 8 s, 40% of the words dropped or replaced | 91.0% | 1.0% | 8.0% | 125 ms |
+
+These are simulated transcripts, not recordings of a TV across a room. The one audio test so far is a synthetic voice reading a scene over pink noise, which was placed correctly in about 2 seconds end to end.
+
+## The service
+
+`server/app.py` (FastAPI). Transcription is `faster-whisper` with the `base.en` model on CPU, baked into the Docker image.
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /identify` | Audio in (multipart field `audio`, or the raw request body; anything ffmpeg can read, up to 60 s). Transcribes, matches, answers. |
+| `POST /match` | Transcript in (`{"text": "..."}`, a form field `text`, or a plain-text body) for clients that transcribe on the device. |
+| `GET /health` | Index size and build time. No token needed. |
+| `GET /` | Test page: record 10 seconds in the browser or paste dialogue. |
+
+`/identify` and `/match` need the token from the `API_TOKEN` environment variable, as `X-Api-Key: <token>` or `Authorization: Bearer <token>`. The service refuses requests if no token is configured.
+
+The answer:
+
+```json
+{
+  "matched": true,
+  "summary": "The Matrix (1999) at 0:28:36",
+  "transcript": "...what was heard...",
+  "movie": {
+    "title": "The Matrix", "year": 1999,
+    "position_ms": 1714026, "position": "0:28:34",
+    "now_ms": 1716166, "now": "0:28:36",
+    "confidence": 0.857, "ambiguous": false,
+    "plex": {"rating_key": "1913", "machine_id": "...", "app_url": "plex://preplay/?...", "web_url": "https://app.plex.tv/..."}
+  },
+  "alternatives": []
+}
+```
+
+`position` is where the movie was when the recording ended; `now` adds the time the server spent on the request. The Plex links open the movie's page; they do not start playback at the timestamp.
+
+### Running it
+
+```
+docker build -t plexshazam .
+docker run -p 8000:8000 -e API_TOKEN=choose-one -v /opt/subindex:/data:ro plexshazam
+```
+
+Mount the *folder* holding `subs.db`, not the file: the nightly sync replaces the file by rename, and the service notices and reopens it. Settings: `API_TOKEN` (required), `SUBS_DB` (default `/data/subs.db`), `WHISPER_MODEL` (build argument and default `base.en`), `MAX_AUDIO_MB` (default 15).
+
+### Tests
+
+```
+pip install -r server/requirements.txt pytest httpx
+pytest                               # synthetic index, no subtitle data needed
+python3 tools/eval_matcher.py        # accuracy against the real index
+```
+
+## Next
+
+- Try the Shortcut against a real TV and tune clip length and the confidence threshold on real recordings.
+- Act on the match: start playback or set the resume point through the Plex API. This needs a Plex token and a route from the VPS to the Plex server, neither of which the service has today.
+- 738 movies only have embedded subtitle tracks and are waiting for the slow `--embedded` pass on the media server; until then they cannot be matched.

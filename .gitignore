@@ -8,3 +8,5 @@ __pycache__/
 sync/sync.env
 .snap.db
 .sync.lock
+.venv/
+.pytest_cache/
