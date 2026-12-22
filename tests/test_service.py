@@ -192,7 +192,7 @@ def test_admin_shows_history_newest_first_and_escapes(client):
     assert "2 requests, 1 matched." in page
     assert "Harbor Lights (2001)" in page and "lighthouse keeper" in page
     assert "<script>alert(1)" not in page and "&lt;script&gt;alert(1)" in page
-    assert page.index("&lt;script&gt;") < page.index("Harbor Lights")
+    assert page.index("&lt;script&gt;") < page.index("lighthouse keeper")
 
 
 def test_history_failure_does_not_break_identify(client, monkeypatch):
