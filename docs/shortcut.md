@@ -1,6 +1,6 @@
 # iPhone Shortcut
 
-This recipe has not been run on a phone yet; treat the action names as a guide.
+Action names can differ slightly between iOS versions; treat them as a guide.
 
 1. **Record Audio** — Audio Quality: Normal. Start Recording: Immediately. Finish Recording: After Time, 10 seconds.
 2. **Get Contents of URL**

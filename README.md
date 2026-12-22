@@ -35,7 +35,8 @@ subtitle files + embedded tracks     subs.db (SQLite + FTS5)       Shortcut reco
 | Audio upload + transcription endpoint (`server/app.py`) | working, live at https://plazam.ptaylor.dev |
 | Browser test page (`/`) | working |
 | Request history (`/admin`) | working |
-| iPhone Shortcut | recipe in `docs/shortcut.md`; not yet tried on a phone |
+| Recognition from a phone | proven: first real recording matched on 2026-12-22 (milestone `v0.1.0`) |
+| iPhone Shortcut | recipe in `docs/shortcut.md` |
 | Plex playback / resume-point actions | not started (the service returns Plex ids and links only) |
 
 ## The index
@@ -85,7 +86,7 @@ A result is reported as a match when at least 45% of the transcript aligns and t
 | 12 s, a quarter of the words dropped or replaced | 97.0% | 0.5% | 2.5% | 170 ms |
 | 8 s, 40% of the words dropped or replaced | 91.0% | 1.0% | 8.0% | 125 ms |
 
-These are simulated transcripts, not recordings of a TV across a room. The one audio test so far is a synthetic voice reading a scene over pink noise, which was placed correctly in about 2 seconds end to end.
+These are simulated transcripts, not recordings of a TV across a room. The first real recording from a phone (2026-12-22, a 16-second clip) was matched to the right movie with 91% confidence in 3.2 seconds; that is one clip, not a measurement.
 
 ## The service
 
@@ -147,6 +148,6 @@ python3 tools/eval_matcher.py        # accuracy against the real index
 
 ## Next
 
-- Try the Shortcut against a real TV and tune clip length and the confidence threshold on real recordings.
+- Collect more real recordings (the `/admin` history shows what was heard) and tune clip length and the confidence threshold on them.
 - Act on the match: start playback or set the resume point through the Plex API. This needs a Plex token and a route from the VPS to the Plex server, neither of which the service has today.
 - 738 movies only have embedded subtitle tracks and are waiting for the slow `--embedded` pass on the media server; until then they cannot be matched.
