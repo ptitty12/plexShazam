@@ -14,6 +14,8 @@
   h1 { font-size:1.5rem; margin:0 0 .25rem; }
   p.lead { color:var(--mut); margin:0 0 1.5rem; }
   button { font:inherit; color:inherit; width:100%; border:1px solid var(--line); border-radius:.5rem; background:var(--card); padding:.65rem .8rem; }
+  label.opt { display:flex; gap:.5rem; align-items:flex-start; margin-top:.9rem; color:var(--mut); font-size:.9rem; }
+  label.opt input { margin-top:.25rem; }
   button { cursor:pointer; margin-top:.75rem; font-weight:600; }
   button.primary { background:var(--acc); border-color:var(--acc); color:#fff; }
   button:disabled { opacity:.55; cursor:default; }
@@ -31,6 +33,7 @@
   <p class="lead">Hold the phone near the TV, record about ten seconds of dialogue, and get the movie and the timestamp.</p>
 
   <button id="rec" class="primary">Record 10 seconds</button>
+  <label class="opt"><input type="checkbox" id="plex"> Also line it up in Plex (resume point, and start it if a player is open)</label>
 
   <div id="out" aria-live="polite"></div>
 </main>
@@ -45,6 +48,7 @@ function show(r) {
   const m = r.movie;
   if (r.matched) {
     out.append(el("h2", `${m.title} (${m.year})`), el("div", m.now, "at"));
+    if (r.plex_action) out.append(el("small", r.summary.split(". Plex: ")[1] || ""), el("br"));
     if (m.ambiguous) out.append(el("small", "Another movie matched almost as well. "));
     if (m.plex) { const a = el("a", "Open in Plex"); a.href = m.plex.app_url; out.append(a, el("br")); }
     out.append(el("small", `Confidence ${Math.round(m.confidence * 100)}% · ${r.took_ms} ms`));
@@ -80,6 +84,7 @@ $("rec").addEventListener("click", async () => {
     say("Transcribing and searching…");
     const form = new FormData();
     form.append("audio", new Blob(chunks, { type: rec.mimeType }), "clip");
+    if ($("plex").checked) form.append("action", "play");
     try { show(await post("/identify", { body: form })); } catch (e) { say(e.message); }
   };
   rec.start(); btn.disabled = true;

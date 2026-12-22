@@ -200,3 +200,57 @@ def test_history_failure_does_not_break_identify(client, monkeypatch):
     monkeypatch.setattr(h, "PATH", "/nonexistent-dir/history.db")
     client.heard = " ".join(HARBOR[0:2])
     assert client.post("/identify", content=b"AUDIO").json()["matched"]
+
+
+def test_no_plex_action_unless_asked(client, monkeypatch):
+    import server.app as app_module
+    monkeypatch.setattr(app_module.plex, "act", lambda *a: pytest.fail("Plex must not be touched"))
+    client.heard = " ".join(HARBOR[0:2])
+    body = client.post("/identify", files={"audio": ("clip.m4a", b"AUDIO")}).json()
+    assert body["matched"] and "plex_action" not in body
+
+
+def test_play_action_passes_movie_and_player_and_reports(client, monkeypatch):
+    import server.app as app_module
+    calls = []
+
+    def fake_act(action, machine, key, position_ms, player):
+        calls.append((action, machine, key, position_ms, player))
+        return {"requested": action, "resume": {"ok": True, "position_ms": position_ms},
+                "playback": {"ok": False, "detail": "no player visible"}}
+
+    monkeypatch.setattr(app_module.plex, "act", fake_act)
+    client.heard = " ".join(HARBOR[0:2])
+    body = client.post("/identify", files={"audio": ("clip.m4a", b"AUDIO")}, data={"action": "play", "player": "Den"}).json()
+    action, machine, key, position_ms, player = calls[0]
+    assert (action, machine, key, player) == ("play", "machine123", "501", "Den")
+    assert 600_000 < position_ms < 620_000
+    assert body["summary"].endswith("Plex: resume point set, could not start playback (no player visible)")
+    assert "resume point set" in client.get("/admin", auth=("a", "open-sesame")).text
+
+
+def test_action_in_url_for_raw_uploads_and_bad_action(client, monkeypatch):
+    import server.app as app_module
+    monkeypatch.setattr(app_module.plex, "act", lambda action, *a: {"requested": action, "resume": {"ok": True, "position_ms": 1}})
+    client.heard = " ".join(HARBOR[0:2])
+    assert client.post("/identify?action=resume", content=b"AUDIO").json()["summary"].endswith("Plex: resume point set")
+    assert client.post("/identify?action=delete", content=b"AUDIO").status_code == 400
+
+
+def test_plex_is_left_alone_without_a_confident_match(client, monkeypatch):
+    import server.app as app_module
+    monkeypatch.setattr(app_module.plex, "act", lambda *a: pytest.fail("Plex must not be touched"))
+    client.heard = "nothing here is in any movie whatsoever my friend"
+    body = client.post("/identify?action=play", content=b"AUDIO").json()
+    assert body["plex_action"]["skipped"] and "nothing done" in body["summary"]
+
+
+def test_plex_module_reports_missing_setup(monkeypatch):
+    from server import plex
+    monkeypatch.setattr(plex, "TOKEN", "")
+    assert plex.act("resume", "m", "1", 100_000)["error"]
+    monkeypatch.setattr(plex, "TOKEN", "x")
+    assert plex.act("resume", "m", None, 100_000)["error"]
+    assert plex._pick([{"name": "Den", "id": "a", "capabilities": "playback"}, {"name": "Loft", "id": "b", "capabilities": "playback"}], "loft")["id"] == "b"
+    assert plex._pick([{"name": "Den", "id": "a", "capabilities": "playback"}, {"name": "Loft", "id": "b", "capabilities": "playback"}], "") is None
+    assert plex._pick([{"name": "Den", "id": "a", "capabilities": "playback"}], "")["id"] == "a"

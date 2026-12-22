@@ -37,7 +37,8 @@ subtitle files + embedded tracks     subs.db (SQLite + FTS5)       Shortcut reco
 | Request history (`/admin`) | working |
 | Recognition from a phone | proven: first real recording matched on 2026-12-22 (milestone `v0.1.0`) |
 | iPhone Shortcut | recipe in `docs/shortcut.md` |
-| Plex playback / resume-point actions | not started (the service returns Plex ids and links only) |
+| Resume point in Plex (`action=resume`) | working: the movie becomes the first item in Continue Watching at the matched time |
+| Start playback on a player (`action=play`) | built, but unproven: no player has been visible to the server during testing (see *Acting in Plex*) |
 
 ## The index
 
@@ -127,16 +128,35 @@ The answer:
 }
 ```
 
-`position` is where the movie was when the recording ended; `now` adds the time the server spent on the request. The Plex links open the movie's page; they do not start playback at the timestamp.
+`position` is where the movie was when the recording ended; `now` adds the time the server spent on the request. The Plex links open the movie's page; they do not start playback at the timestamp. For that, see *Acting in Plex*.
+
+### Acting in Plex
+
+Add `action` to the `/identify` request (a form field, or `?action=` in the URL) to do something with a confident, unambiguous match. Nothing in Plex is touched without it.
+
+| `action` | What happens |
+|---|---|
+| `resume` | The movie's resume point is set to where the film is now. It moves to the front of Continue Watching, so opening it in any Plex app picks up from there. |
+| `play` | The resume point is set as above, then the service asks a Plex player to start the movie at that time. `player=<name>` picks the player; without it, the only visible player is used. The service waits up to 12 seconds for the player to appear, so the Plex app can be opened while the clip is being processed. |
+
+The answer gains a `plex_action` object and the summary says what was done, for example "The Matrix (1999) at 0:28:36. Plex: resume point set, could not start playback (no player visible …)".
+
+How it works (`server/plex.py`), and what was found on 2026-12-22 with server 1.43.6 and Plex for Apple TV 2026.24.0:
+
+- **Resume point** — a "stopped" timeline report (`/:/timeline?state=stopped&time=…`) from the service. Verified: the movie appears first in Continue Watching with that offset, in under a second. The server ignores offsets in the first minute, and an offset in the last minute would mark the movie watched, so the position is kept between the two.
+- **Starting playback** — the server only relays remote-control commands (`/player/playback/playMedia` with `X-Plex-Target-Client-Identifier`) to players it lists under `/clients`. During testing that list was empty and the Apple TVs returned 404, with their Plex apps closed. Forum reports say the rewritten 2026 apps dropped "advertise as player", and that 2026.24.0 brought it back on Android TV for a profile that is already signed in; whether the same holds on Apple TV is the open question. The `/admin` page shows which players the server can reach at that moment.
+- **Not available** — Plex deep links (`plex://play/?metadataKey=…&server=…`) take no start time, and something on the home network would have to deliver them to the Apple TV. plex.tv lists the Apple TVs as `pubsub-player`, but there is no documented way to command such a player through plex.tv.
+
+The service needs `PLEX_TOKEN` (the server owner's token; set in the environment, never in this repo). It finds the server through plex.tv using the machine id stored in the index, so a changed home IP address is picked up within the hour. Because `/identify` has no login, anyone who knows the address and sends a recognisable clip with `action` can move a resume point or start playback.
 
 ### Running it
 
 ```
 docker build -t plexshazam .
-docker run -p 8000:8000 -e ADMIN_PASSWORD=choose-one -v /opt/subindex:/data:ro -v plexshazam-state:/state plexshazam
+docker run -p 8000:8000 -e ADMIN_PASSWORD=choose-one -e PLEX_TOKEN=... -v /opt/subindex:/data:ro -v plexshazam-state:/state plexshazam
 ```
 
-Mount the *folder* holding `subs.db`, not the file: the nightly sync replaces the file by rename, and the service notices and reopens it. Settings: `ADMIN_PASSWORD` (for `/admin`), `HISTORY_DB` (default `/state/history.db`; keep `/state` on a volume), `SUBS_DB` (default `/data/subs.db`), `WHISPER_MODEL` (build argument and default `base.en`), `MAX_AUDIO_MB` (default 15).
+Mount the *folder* holding `subs.db`, not the file: the nightly sync replaces the file by rename, and the service notices and reopens it. Settings: `ADMIN_PASSWORD` (for `/admin`), `PLEX_TOKEN` (for Plex actions), `PLEX_PLAYER` (default player name), `PLEX_URL` (skip the plex.tv lookup), `HISTORY_DB` (default `/state/history.db`; keep `/state` on a volume), `SUBS_DB` (default `/data/subs.db`), `WHISPER_MODEL` (build argument and default `base.en`), `MAX_AUDIO_MB` (default 15).
 
 ### Tests
 
@@ -149,5 +169,5 @@ python3 tools/eval_matcher.py        # accuracy against the real index
 ## Next
 
 - Collect more real recordings (the `/admin` history shows what was heard) and tune clip length and the confidence threshold on them.
-- Act on the match: start playback or set the resume point through the Plex API. This needs a Plex token and a route from the VPS to the Plex server, neither of which the service has today.
+- Find out whether Plex for Apple TV shows up as a remote-controllable player when its app is open (check `/admin`), and if so prove `action=play` end to end.
 - 738 movies only have embedded subtitle tracks and are waiting for the slow `--embedded` pass on the media server; until then they cannot be matched.

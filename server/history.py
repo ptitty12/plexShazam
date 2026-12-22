@@ -14,6 +14,8 @@ def _open():
         id integer primary key, at real not null, matched integer not null, summary text,
         title text, year integer, position_ms integer, confidence real, ambiguous integer,
         transcript text, clip_ms integer, took_ms integer, client text)""")
+    if "action" not in [c[1] for c in db.execute("pragma table_info(history)")]:
+        db.execute("alter table history add column action text")
     return db
 
 
@@ -23,10 +25,11 @@ def record(body, client):
     try:
         with _lock, _open() as db:
             db.execute("insert into history(at, matched, summary, title, year, position_ms, confidence, ambiguous, "
-                       "transcript, clip_ms, took_ms, client) values(?,?,?,?,?,?,?,?,?,?,?,?)",
+                       "transcript, clip_ms, took_ms, client, action) values(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (time.time(), int(bool(body.get("matched"))), body.get("summary"), m.get("title"), m.get("year"),
                         m.get("now_ms"), m.get("confidence"), int(bool(m.get("ambiguous"))),
-                        body.get("transcript"), body.get("clip_ms"), body.get("took_ms"), client))
+                        body.get("transcript"), body.get("clip_ms"), body.get("took_ms"), client,
+                        (body.get("summary") or "").partition(". Plex: ")[2] or None))
     except Exception as e:
         print(f"history: could not record ({type(e).__name__}: {e})", flush=True)
 

@@ -1,6 +1,7 @@
 """HTTP service: audio or transcript in, movie + timestamp out.
 
   POST /identify   audio (multipart field "audio"/"file", or the raw request body)
+                   optional: action=resume|play and player=<name>, as form fields or in the URL
   GET  /health     index and model status
   GET  /           small test page
   GET  /admin      history of past requests (password from ADMIN_PASSWORD, any user name)
@@ -20,7 +21,7 @@ from urllib.parse import quote
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
-from . import history
+from . import history, plex
 from .matcher import Index, match
 
 DB_PATH = os.environ.get("SUBS_DB", "/data/subs.db")
@@ -134,6 +135,36 @@ def health():
     return {"ok": True, "index": stats, "whisper_model": WHISPER_MODEL}
 
 
+def plex_action(action, player, body, received_at):
+    """Set the resume point / start playback for a confident match."""
+    movie = body.get("movie") or {}
+    if not body["matched"]:
+        return {"requested": action, "skipped": "no confident match"}
+    if movie.get("ambiguous"):
+        return {"requested": action, "skipped": "two movies fit almost equally well"}
+    ids = movie.get("plex") or {}
+    # where the movie is by now: the position at the end of the clip plus everything since
+    now_ms = movie["position_ms"] + int((time.time() - received_at) * 1000)
+    return plex.act(action, ids.get("machine_id"), ids.get("rating_key"), now_ms, player)
+
+
+def plex_summary(result):
+    if result.get("skipped") or result.get("error"):
+        return f". Plex: nothing done ({result.get('skipped') or result.get('error')})"
+    parts = []
+    play = result.get("playback")
+    if play and play["ok"]:
+        parts.append(f"playing on {play['player']}")
+    resume = result.get("resume") or {}
+    if resume.get("ok"):
+        parts.append("resume point set" if not (play and play["ok"]) else "resume point set too")
+    else:
+        parts.append(f"resume point failed ({resume.get('detail')})")
+    if play and not play["ok"]:
+        parts.append(f"could not start playback ({play['detail']})")
+    return ". Plex: " + ", ".join(parts)
+
+
 @app.post("/identify")
 async def identify(request: Request):
     received = time.time()
@@ -146,16 +177,26 @@ async def identify(request: Request):
         if upload is None or isinstance(upload, str):
             raise HTTPException(400, 'send the recording as form field "audio"')
         data = await upload.read()
+        options = {k: v for k, v in form.items() if isinstance(v, str)}
     else:
         data = await request.body()
+        options = {}
     if not data:
         raise HTTPException(400, "empty upload")
     if len(data) > MAX_AUDIO_BYTES:
         raise HTTPException(413, "upload too large")
+    action = str(options.get("action") or request.query_params.get("action") or "").strip().lower()
+    player = str(options.get("player") or request.query_params.get("player") or "").strip()[:100]
+    if action not in ("", "resume", "play"):
+        raise HTTPException(400, 'action must be "resume" or "play"')
     from starlette.concurrency import run_in_threadpool
     text, words, clip_ms = await run_in_threadpool(transcribe, data)
     result = await run_in_threadpool(match, index, None, words, clip_ms)
     body = present(result, received, clip_ms, transcript=text)
+    if action:
+        body["plex_action"] = await run_in_threadpool(plex_action, action, player, body, received)
+        body["summary"] += plex_summary(body["plex_action"])
+        body["took_ms"] = int((time.time() - received) * 1000)
     await run_in_threadpool(history.record, body, request.client.host if request.client else None)
     return body
 
@@ -196,8 +237,9 @@ ADMIN_PAGE = """<!doctype html>
 </style></head><body><main>
 <h1>plexShazam history</h1>
 <p>__SUMMARY__</p>
+<p>__PLEX__</p>
 <div class="wrap"><table>
-<thead><tr><th>When</th><th>Result</th><th>At</th><th>Confidence</th><th>Heard</th><th>Clip</th><th>Took</th><th>From</th></tr></thead>
+<thead><tr><th>When</th><th>Result</th><th>At</th><th>Confidence</th><th>Plex</th><th>Heard</th><th>Clip</th><th>Took</th><th>From</th></tr></thead>
 <tbody>__ROWS__</tbody></table></div>
 </main>
 <script>document.querySelectorAll("time").forEach(t => t.textContent = new Date(t.dateTime).toLocaleString());</script>
@@ -223,13 +265,23 @@ def admin(request: Request):
         conf = f'{r["confidence"] * 100:.0f}%' if r["confidence"] is not None else ""
         clip = f'{r["clip_ms"] / 1000:.0f} s' if r["clip_ms"] else ""
         rows.append(f'<tr><td class="n"><time datetime="{iso}">{iso}</time></td><td>{result}</td><td class="n">{at}</td>'
-                    f'<td class="n">{conf}</td><td class="heard">{e(r["transcript"] or "")}</td><td class="n">{clip}</td>'
+                    f'<td class="n">{conf}</td><td>{e(r.get("action") or "")}</td><td class="heard">{e(r["transcript"] or "")}</td><td class="n">{clip}</td>'
                     f'<td class="n">{(r["took_ms"] or 0) / 1000:.1f} s</td><td class="n">{e(r["client"] or "")}</td></tr>')
     if not rows:
-        rows.append('<tr><td colspan="8">Nothing yet. Requests appear here as they come in.</td></tr>')
+        rows.append('<tr><td colspan="9">Nothing yet. Requests appear here as they come in.</td></tr>')
     shown = len(data["rows"])
     summary = f'{data["total"]} requests, {data["matched"]} matched.' + (f" Showing the latest {shown}." if data["total"] > shown else "")
-    return HTMLResponse(ADMIN_PAGE.replace("__SUMMARY__", summary).replace("__ROWS__", "".join(rows)),
+    machine = dict(index.conn().execute("select k, v from meta")).get("plex_machine_id")
+    st = plex.status(machine)
+    if not st["configured"]:
+        plex_line = "Plex: not configured (no PLEX_TOKEN)."
+    elif not st["reachable"]:
+        plex_line = f"Plex: server not reachable ({e(st['detail'])})."
+    else:
+        names = ", ".join(e(f"{p['name']} ({p['product']})") for p in st["players"]) or "none"
+        plex_line = (f"Plex: server reachable{' through the relay' if st['relay'] else ''}. "
+                     f"Players that can be started remotely right now: {names}.")
+    return HTMLResponse(ADMIN_PAGE.replace("__SUMMARY__", summary).replace("__PLEX__", plex_line).replace("__ROWS__", "".join(rows)),
                         headers={"Cache-Control": "no-store"})
 
 
