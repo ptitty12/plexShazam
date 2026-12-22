@@ -1,14 +1,12 @@
 """HTTP service: audio or transcript in, movie + timestamp out.
 
   POST /identify   audio (multipart field "audio"/"file", or the raw request body)
-  POST /match      {"text": "..."} or form field "text"  (transcript made elsewhere)
-  GET  /health     index and model status (no auth)
+  GET  /health     index and model status
   GET  /           small test page
 
-Every endpoint except /health and the test page needs the token from the API_TOKEN
-environment variable, sent as "Authorization: Bearer <token>" or "X-Api-Key: <token>".
+There is no login: anyone who knows the address can use it. Audio is the only way in;
+the service does not accept typed dialogue.
 """
-import hmac
 import io
 import os
 import threading
@@ -21,7 +19,6 @@ from fastapi.responses import FileResponse, JSONResponse
 from .matcher import Index, match
 
 DB_PATH = os.environ.get("SUBS_DB", "/data/subs.db")
-API_TOKEN = os.environ.get("API_TOKEN", "")
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "base.en")
 MAX_AUDIO_BYTES = int(os.environ.get("MAX_AUDIO_MB", "15")) * 1024 * 1024
 MAX_AUDIO_SECONDS = 60
@@ -41,17 +38,6 @@ def model():
             _model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8",
                                   cpu_threads=int(os.environ.get("WHISPER_THREADS", "2")))
         return _model
-
-
-def check_auth(request):
-    if not API_TOKEN:
-        raise HTTPException(503, "API_TOKEN is not set on the server")
-    sent = request.headers.get("x-api-key") or ""
-    auth = request.headers.get("authorization") or ""
-    if auth.lower().startswith("bearer "):
-        sent = auth[7:].strip()
-    if not hmac.compare_digest(sent.encode(), API_TOKEN.encode()):
-        raise HTTPException(401, "missing or wrong token")
 
 
 def clock(ms):
@@ -139,38 +125,12 @@ def health():
         stats = index.stats()
     except Exception as e:
         return JSONResponse({"ok": False, "error": f"index unavailable: {type(e).__name__}"}, status_code=503)
-    return {"ok": True, "index": stats, "whisper_model": WHISPER_MODEL, "auth_configured": bool(API_TOKEN)}
-
-
-@app.post("/match")
-async def match_text(request: Request):
-    received = time.time()
-    check_auth(request)
-    ctype = request.headers.get("content-type", "")
-    if "json" in ctype:
-        try:
-            payload = await request.json()
-        except Exception:
-            raise HTTPException(400, "body is not valid JSON")
-        payload = payload if isinstance(payload, dict) else {}
-    elif "form" in ctype:
-        payload = dict(await request.form())
-    else:
-        payload = {"text": (await request.body()).decode("utf-8", "replace")}
-    text = str(payload.get("text") or "")[:5000]
-    if not text.strip():
-        raise HTTPException(400, 'send the transcript as "text"')
-    try:
-        clip_ms = int(float(payload.get("clip_seconds") or 0) * 1000) or None
-    except (TypeError, ValueError):
-        clip_ms = None
-    return present(match(index, text=text, clip_ms=clip_ms), received, clip_ms)
+    return {"ok": True, "index": stats, "whisper_model": WHISPER_MODEL}
 
 
 @app.post("/identify")
 async def identify(request: Request):
     received = time.time()
-    check_auth(request)
     length = request.headers.get("content-length")
     if length and length.isdigit() and int(length) > MAX_AUDIO_BYTES + 4096:
         raise HTTPException(413, "upload too large")

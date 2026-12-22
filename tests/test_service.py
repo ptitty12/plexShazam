@@ -115,40 +115,59 @@ def test_index_follows_replaced_file(db_path, tmp_path):
 
 @pytest.fixture()
 def client(db_path, monkeypatch):
+    """The service with transcription replaced by a canned transcript (set client.heard)."""
     monkeypatch.setenv("SUBS_DB", db_path)
-    monkeypatch.setenv("API_TOKEN", "secret-token")
     sys.modules.pop("server.app", None)
     from fastapi.testclient import TestClient
     import server.app as app_module
-    return TestClient(app_module.app)
+    from server.matcher import tokenize
+    c = TestClient(app_module.app)
+    c.heard = ""
+
+    def fake_transcribe(data):
+        if not data.startswith(b"AUDIO"):
+            return real_transcribe(data)
+        return c.heard, [(w, 1000 + i * 300) for i, w in enumerate(tokenize(c.heard))], 10_000
+
+    real_transcribe = app_module.transcribe
+    monkeypatch.setattr(app_module, "transcribe", fake_transcribe)
+    return c
 
 
-def test_health_is_open_and_reports_index(client):
+def test_health_reports_index(client):
     r = client.get("/health")
     assert r.status_code == 200 and r.json()["index"]["movies"] == 2
 
 
-def test_match_requires_token(client):
-    assert client.post("/match", json={"text": HARBOR[0]}).status_code == 401
-    assert client.post("/match", json={"text": HARBOR[0]}, headers={"X-Api-Key": "wrong"}).status_code == 401
-    assert client.post("/identify", content=b"x").status_code == 401
-
-
-def test_match_endpoint_returns_movie_and_plex_link(client):
-    r = client.post("/match", json={"text": " ".join(HARBOR[0:2])}, headers={"Authorization": "Bearer secret-token"})
+def test_identify_needs_no_token_and_returns_movie_and_plex_link(client):
+    client.heard = " ".join(HARBOR[0:2])
+    r = client.post("/identify", files={"audio": ("clip.m4a", b"AUDIO")})
     body = r.json()
     assert r.status_code == 200 and body["matched"]
     assert body["movie"]["title"] == "Harbor Lights" and body["movie"]["position"].startswith("0:10:")
     assert body["movie"]["plex"]["rating_key"] == "501" and "machine123" in body["movie"]["plex"]["app_url"]
     assert body["summary"].startswith("Harbor Lights (2001) at 0:10:")
+    assert body["transcript"] == client.heard
 
 
-def test_match_endpoint_accepts_plain_text_and_rejects_empty(client):
-    h = {"X-Api-Key": "secret-token"}
-    assert client.post("/match", content=" ".join(ORCHARD[3:5]), headers=h).json()["movie"]["title"] == "The Orchard"
-    assert client.post("/match", json={"text": "  "}, headers=h).status_code == 400
+def test_identify_accepts_raw_body(client):
+    client.heard = " ".join(ORCHARD[3:5])
+    assert client.post("/identify", content=b"AUDIO").json()["movie"]["title"] == "The Orchard"
 
 
-def test_identify_rejects_non_audio(client):
-    r = client.post("/identify", content=b"this is not audio", headers={"X-Api-Key": "secret-token"})
-    assert r.status_code == 400
+def test_identify_with_nothing_recognisable(client):
+    client.heard = ""
+    body = client.post("/identify", content=b"AUDIO").json()
+    assert not body["matched"] and body["summary"] == "No speech heard"
+
+
+def test_identify_rejects_non_audio_and_empty(client):
+    assert client.post("/identify", content=b"this is not audio").status_code == 400
+    assert client.post("/identify", content=b"").status_code == 400
+
+
+def test_typed_dialogue_is_not_accepted(client):
+    assert client.post("/match", json={"text": HARBOR[0]}).status_code == 404
+    assert client.post("/identify", data={"text": HARBOR[0]}).status_code == 400
+    page = client.get("/").text
+    assert "textarea" not in page and "token" not in page.lower()

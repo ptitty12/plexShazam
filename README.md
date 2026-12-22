@@ -32,7 +32,7 @@ subtitle files + embedded tracks     subs.db (SQLite + FTS5)       Shortcut reco
 | Subtitle index builder (`indexer/build_index.py`) | working |
 | Nightly refresh + push to the VPS (`sync/nightly_sync.sh`) | working |
 | Transcript → movie + timestamp matcher (`server/matcher.py`) | working |
-| Audio upload + transcription endpoint (`server/app.py`) | working, deployed on the VPS |
+| Audio upload + transcription endpoint (`server/app.py`) | working, live at https://plazam.ptaylor.dev |
 | Browser test page (`/`) | working |
 | iPhone Shortcut | recipe in `docs/shortcut.md`; not yet tried on a phone |
 | Plex playback / resume-point actions | not started (the service returns Plex ids and links only) |
@@ -93,11 +93,16 @@ These are simulated transcripts, not recordings of a TV across a room. The one a
 | Endpoint | Purpose |
 |---|---|
 | `POST /identify` | Audio in (multipart field `audio`, or the raw request body; anything ffmpeg can read, up to 60 s). Transcribes, matches, answers. |
-| `POST /match` | Transcript in (`{"text": "..."}`, a form field `text`, or a plain-text body) for clients that transcribe on the device. |
-| `GET /health` | Index size and build time. No token needed. |
-| `GET /` | Test page: record 10 seconds in the browser or paste dialogue. |
+| `GET /health` | Index size and build time. |
+| `GET /` | Test page: record 10 seconds in the browser. |
 
-`/identify` and `/match` need the token from the `API_TOKEN` environment variable, as `X-Api-Key: <token>` or `Authorization: Bearer <token>`. The service refuses requests if no token is configured.
+There is no login or token: anyone who knows the address can send audio. Audio is the only input; typed dialogue is not accepted. Transcriptions run one at a time, so heavy use by someone else would slow answers down rather than overload the machine.
+
+From a phone or a terminal:
+
+```
+curl -F audio=@clip.m4a https://plazam.ptaylor.dev/identify
+```
 
 The answer:
 
@@ -123,10 +128,10 @@ The answer:
 
 ```
 docker build -t plexshazam .
-docker run -p 8000:8000 -e API_TOKEN=choose-one -v /opt/subindex:/data:ro plexshazam
+docker run -p 8000:8000 -v /opt/subindex:/data:ro plexshazam
 ```
 
-Mount the *folder* holding `subs.db`, not the file: the nightly sync replaces the file by rename, and the service notices and reopens it. Settings: `API_TOKEN` (required), `SUBS_DB` (default `/data/subs.db`), `WHISPER_MODEL` (build argument and default `base.en`), `MAX_AUDIO_MB` (default 15).
+Mount the *folder* holding `subs.db`, not the file: the nightly sync replaces the file by rename, and the service notices and reopens it. Settings: `SUBS_DB` (default `/data/subs.db`), `WHISPER_MODEL` (build argument and default `base.en`), `MAX_AUDIO_MB` (default 15).
 
 ### Tests
 

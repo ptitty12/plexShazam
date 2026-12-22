@@ -13,9 +13,7 @@
   main { max-width: 34rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
   h1 { font-size:1.5rem; margin:0 0 .25rem; }
   p.lead { color:var(--mut); margin:0 0 1.5rem; }
-  label { display:block; font-size:.85rem; color:var(--mut); margin:1rem 0 .3rem; }
-  input, textarea, button { font:inherit; color:inherit; width:100%; border:1px solid var(--line); border-radius:.5rem; background:var(--card); padding:.65rem .8rem; }
-  textarea { min-height:5.5rem; resize:vertical; }
+  button { font:inherit; color:inherit; width:100%; border:1px solid var(--line); border-radius:.5rem; background:var(--card); padding:.65rem .8rem; }
   button { cursor:pointer; margin-top:.75rem; font-weight:600; }
   button.primary { background:var(--acc); border-color:var(--acc); color:#fff; }
   button:disabled { opacity:.55; cursor:default; }
@@ -32,23 +30,13 @@
   <h1>plexShazam</h1>
   <p class="lead">Hold the phone near the TV, record about ten seconds of dialogue, and get the movie and the timestamp.</p>
 
-  <label for="token">Access token (kept in this browser only)</label>
-  <input id="token" type="password" autocomplete="off">
-
   <button id="rec" class="primary">Record 10 seconds</button>
-
-  <label for="text">Or paste a line or two of dialogue</label>
-  <textarea id="text"></textarea>
-  <button id="send">Find it</button>
 
   <div id="out" aria-live="polite"></div>
 </main>
 <script>
 const $ = id => document.getElementById(id);
 const out = $("out");
-$("token").value = localStorage.getItem("token") || "";
-$("token").addEventListener("change", e => localStorage.setItem("token", e.target.value.trim()));
-
 function el(tag, text, cls) { const n = document.createElement(tag); if (text != null) n.textContent = text; if (cls) n.className = cls; return n; }
 function say(msg) { out.style.display = "block"; out.replaceChildren(el("small", msg)); }
 
@@ -73,19 +61,11 @@ function show(r) {
 }
 
 async function post(path, options) {
-  const res = await fetch(path, { method: "POST", ...options, headers: { ...(options.headers || {}), "X-Api-Key": $("token").value.trim() } });
+  const res = await fetch(path, { method: "POST", ...options });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.detail || `Request failed (${res.status})`);
   return body;
 }
-
-$("send").addEventListener("click", async () => {
-  const text = $("text").value.trim();
-  if (!text) return say("Type some dialogue first.");
-  say("Searching…");
-  try { show(await post("/match", { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) })); }
-  catch (e) { say(e.message); }
-});
 
 $("rec").addEventListener("click", async () => {
   const btn = $("rec");
